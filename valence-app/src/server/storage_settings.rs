@@ -19,7 +19,6 @@ use valence::{
     Actor, ActorContext, Error, Model, PolicyEvaluator, PrivacyOperation, RecordId, Valence,
 };
 use valence_backend::storage::{StorageSettings, DEFAULT_CURRENCY};
-use valence_backend::VALENCE_ADMIN_PERMISSION;
 
 /// Allows signed-in human users (not anonymous visitors or service users).
 pub(crate) const SIGNED_IN_MEMBER: PrivacyRule = PrivacyRule {
@@ -60,9 +59,7 @@ impl PolicyEvaluator for ValenceAdminGate {
         if viewer.is_system() {
             return Ok(true);
         }
-        gauge::actor_can_raw::actor_can_raw(v, VALENCE_ADMIN_PERMISSION)
-            .await
-            .map_err(|e| Error::Privacy(format!("ValenceAdmin raw check failed: {e}")))
+        super::admin_check::actor_holds_valence_admin_raw(v).await
     }
 
     fn as_any(&self) -> &dyn Any {

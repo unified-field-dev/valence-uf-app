@@ -17,6 +17,8 @@ export type SeedFixtures = {
   request_deletion_run_id: string;
   /** Fresh per seed call: a failed deletion with a stored failure. */
   failed_deletion_run_id: string;
+  /** Fresh per seed call: a queued deletion `outsider` asked for. */
+  outsider_deletion_run_id: string;
   /** Fresh per seed call: a throwaway `iter_note` record to delete. */
   deletable_entity_id: string;
 };

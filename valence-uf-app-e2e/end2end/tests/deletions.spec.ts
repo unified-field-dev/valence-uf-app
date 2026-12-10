@@ -21,7 +21,7 @@ test.describe("pw-valence-deletions", () => {
     await page.goto("/valence/deletions", { waitUntil: "domcontentloaded" });
     await waitForHydrated(page);
     await expect(page.getByTestId("valence-deletions-info")).toContainText(
-      "Everyone signed in can see this list.",
+      "ValenceAdmin holders see every deletion.",
     );
     const list = page.locator("#valence-deletions-list");
     for (const column of ["What", "Requested by", "Reason", "Status", "Progress", "Requested", "Due by"]) {
@@ -81,8 +81,65 @@ test.describe("pw-valence-deletions", () => {
     await expect(page.getByText("Run not found")).toBeVisible({ timeout: 60_000 });
   });
 
-  test("pw-deletion-run-stepper-summary-outside", async ({ page }) => {
+  test("pw-deletion-run-hidden-from-outsider", async ({ page }) => {
+    // A deletion run belongs to the member who asked for it (and ValenceAdmin), so another
+    // member opening its link sees the not-found state and none of its facts.
     const seeded = await seedAuth(page, "outsider");
+    await page.goto(
+      deletionRunPath(seeded.fixtures.schema_name, seeded.fixtures.request_deletion_run_id),
+      { waitUntil: "domcontentloaded" },
+    );
+    await waitForHydrated(page);
+    await expect(page.getByTestId("valence-deletion-run-page")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByText("Run not found")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText("Closed the e2e account")).toHaveCount(0);
+    await expect(page.getByTestId("valence-deletion-cancel-button")).toHaveCount(0);
+  });
+
+  test("pw-deletion-index-outsider-sees-none-of-admins", async ({ page }) => {
+    await seedAuth(page, "outsider");
+    await page.goto("/valence/deletions", { waitUntil: "domcontentloaded" });
+    await waitForHydrated(page);
+    await expect(page.getByTestId("valence-deletions-info")).toBeVisible({ timeout: 60_000 });
+    // The outsider sees only the deletions it asked for, none of admin's.
+    await expect(page.locator("#valence-deletions-list").getByText("Requested by", { exact: true }).first()).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByText("Closed the e2e account")).toHaveCount(0);
+    await expect(page.getByText("Club closed its e2e workspace")).toHaveCount(0);
+  });
+
+  test("pw-deletion-run-requester-sees-own", async ({ page }) => {
+    // A member without ValenceAdmin follows the deletion they asked for, on the list and
+    // on its run page, but can't cancel it.
+    const seeded = await seedAuth(page, "outsider");
+    await page.goto("/valence/deletions", { waitUntil: "domcontentloaded" });
+    await waitForHydrated(page);
+    const list = page.locator("#valence-deletions-list");
+    await expect(list.getByText("Requested by", { exact: true }).first()).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByTestId("valence-deletions-empty")).toHaveCount(0);
+    await page.goto(
+      deletionRunPath(seeded.fixtures.schema_name, seeded.fixtures.outsider_deletion_run_id),
+      { waitUntil: "domcontentloaded" },
+    );
+    await waitForHydrated(page);
+    await expect(page.locator("#valence-deletion-run-header")).toContainText("Deleting ", {
+      timeout: 60_000,
+    });
+    await expect(page.getByText("Run not found")).toHaveCount(0);
+    await expect(page.getByTestId("valence-deletion-run-stepper")).toContainText("Requested");
+    await expect(page.locator("#valence-deletion-run-cancel")).toContainText(
+      "Cancelling or retrying a deletion needs ValenceAdmin.",
+    );
+    await expect(page.getByTestId("valence-deletion-cancel-button")).toHaveCount(0);
+  });
+
+  test("pw-deletion-run-stepper-summary-admin", async ({ page }) => {
+    const seeded = await seedAuth(page, "admin");
     await page.goto(
       deletionRunPath(seeded.fixtures.schema_name, seeded.fixtures.request_deletion_run_id),
       { waitUntil: "domcontentloaded" },
@@ -106,10 +163,6 @@ test.describe("pw-valence-deletions", () => {
     for (const row of ["Spectra events", "Search and page caches", "Database backups"]) {
       await expect(outside).toContainText(row);
     }
-    await expect(page.locator("#valence-deletion-run-cancel")).toContainText(
-      "Cancelling or retrying a deletion needs ValenceAdmin.",
-    );
-    await expect(page.getByTestId("valence-deletion-cancel-button")).toHaveCount(0);
   });
 
   test("pw-deletion-run-cancel-with-reason", async ({ page }) => {

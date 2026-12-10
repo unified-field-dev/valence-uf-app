@@ -45,6 +45,7 @@ pub async fn seed_data(
             "completed_iter_run_id": runs.completed_iter_run_id,
             "request_deletion_run_id": runs.request_deletion_run_id,
             "failed_deletion_run_id": runs.failed_deletion_run_id,
+            "outsider_deletion_run_id": runs.outsider_deletion_run_id,
             "deletable_entity_id": runs.deletable_entity_id,
         }
     })))

@@ -184,7 +184,7 @@ pub fn ValenceDeletionIndexPage() -> impl IntoView {
                     <div data-testid="valence-deletions-info">
                         <MessageBar intent=MessageBarIntent::Info>
                             <MessageBarBody>
-                                "Everyone signed in can see this list. It names the person a deletion is for; record ids and values stay on the run page."
+                                "You see the deletions you asked for. ValenceAdmin holders see every deletion. Each row names the person it is for; record ids and values stay on the run page."
                             </MessageBarBody>
                         </MessageBar>
                     </div>

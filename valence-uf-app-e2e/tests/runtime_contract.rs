@@ -118,6 +118,128 @@ async fn seeded_deletion_run_persisted_happy_path() {
     assert_eq!(run.get("status").and_then(|v| v.as_str()), Some("queued"));
 }
 
+/// A deletion run belongs to its requester: another member can't open admin's run, can't
+/// change it, and doesn't count it, while a run the outsider asks for itself is its own.
+#[tokio::test]
+async fn deletion_run_outsider_is_none_sad() {
+    init_e2e_valence().await;
+    let fixtures = e2e_fixtures();
+    let outsider = e2e_outsider_valence();
+    let seen = DeletionService::get_run_json(&fixtures.deletion_run_id, &outsider)
+        .await
+        .expect("query");
+    assert!(seen.is_none(), "outsider must not see admin's run");
+    let listed = DeletionService::list_runs_recent(200, &outsider)
+        .await
+        .expect("list");
+    assert!(
+        listed
+            .iter()
+            .all(|r| r.get("requested_by").and_then(|v| v.as_str())
+                == Some(r#"{"User":{"user_id":"outsider"}}"#)),
+        "outsider lists only its own runs: {listed:?}"
+    );
+    let err = DeletionService::merge_run(
+        &fixtures.deletion_run_id,
+        serde_json::json!({ "status": "cancelled" }),
+        &outsider,
+    )
+    .await
+    .expect_err("outsider must not change admin's run");
+    assert!(matches!(err, valence::Error::Privacy(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn deletion_run_requester_sees_own_happy_path() {
+    init_e2e_valence().await;
+    let outsider = e2e_outsider_valence();
+    let actor_json = serde_json::to_value(Actor::User {
+        user_id: "outsider".into(),
+    })
+    .unwrap();
+    let run_id =
+        DeletionService::create_run(E2E_SCHEMA_NAME, "outsider-own", actor_json, &outsider)
+            .await
+            .expect("a member queues a deletion run for itself");
+    let run = DeletionService::get_run_json(&run_id, &outsider)
+        .await
+        .expect("get")
+        .expect("requester sees its own run");
+    assert_eq!(
+        run.get("root_record_id").and_then(|v| v.as_str()),
+        Some("outsider-own")
+    );
+    assert!(
+        DeletionService::get_run_json(&run_id, &e2e_admin_valence())
+            .await
+            .expect("get")
+            .is_some(),
+        "ValenceAdmin sees every run"
+    );
+    let listed = DeletionService::list_runs_recent(200, &outsider)
+        .await
+        .expect("list");
+    assert!(
+        listed
+            .iter()
+            .any(|r| r.get("root_record_id").and_then(|v| v.as_str()) == Some("outsider-own")),
+        "the requester's own run is on its list: {listed:?}"
+    );
+}
+
+/// Steps follow their run: the requester's copy on each step lets admin read them, and
+/// another member reads none.
+#[tokio::test]
+async fn list_deletion_run_steps_outsider_empty_sad() {
+    use valence_platform::{
+        ValenceDeletionStep, ValenceDeletionStepAction, ValenceDeletionStepStatus,
+    };
+    init_e2e_valence().await;
+    let fixtures = e2e_fixtures();
+    let step_id = uuid::Uuid::new_v4().to_string();
+    let row = ValenceDeletionStep::new(
+        fixtures.deletion_run_id.clone(),
+        E2E_SCHEMA_NAME.to_string(),
+        "step-target".to_string(),
+        ValenceDeletionStepAction::CascadeDelete,
+        None,
+        None,
+        ValenceDeletionStepStatus::Queued,
+        0,
+        "root".to_string(),
+        E2E_SCHEMA_NAME.to_string(),
+        None,
+        None,
+        None,
+        None,
+        Some(r#"{"User":{"user_id":"admin"}}"#.to_string()),
+    )
+    .expect("step row");
+    ValenceDeletionStep::upsert(
+        &step_id,
+        row,
+        &e2e_system_valence(),
+        valence::use_!(r#"**Test:** Seeds a **deletion step** on admin's fixture run so the suite can check who may read the steps of a run. CI and developers running the suite only."#),
+    )
+    .await
+    .expect("seed step");
+    let read = |v: valence::Valence| {
+        let step_id = step_id.clone();
+        async move {
+            ValenceDeletionStep::get(
+                &step_id,
+                &v,
+                valence::use_!(r#"**Test:** Opens the fixture **deletion step** as the actor under test to see whether it follows its run's read access. CI and developers running the suite only."#),
+            )
+            .await
+            .expect("get step")
+            .is_some()
+        }
+    };
+    assert!(read(e2e_admin_valence()).await);
+    assert!(!read(e2e_outsider_valence()).await);
+}
+
 #[tokio::test]
 async fn deletion_run_unknown_is_none_sad() {
     init_e2e_valence().await;

@@ -57,11 +57,15 @@
 //!
 //! **Prerequisites:** `ssr` on this crate; authenticated session; `ValenceAdmin` for mutators
 //! ([`VALENCE_ADMIN_PERMISSION`]); host Valence registry and worker backends for live data.
+//! At boot, call `register_valence_admin_check()` (ssr) so `ValenceAdmin` holders see every
+//! deletion and iter run; without it they see only their own.
 //!
 //! ```rust,ignore
 //! use leptos::prelude::*;
 //! use leptos_router::components::Routes;
 //! use valence_app::ValenceRoutes;
+//!
+//! valence_app::register_valence_admin_check(); // once, before serving /valence
 //!
 //! view! {
 //!     <Routes fallback=|| "not found">
@@ -187,7 +191,9 @@
 //! Iter run pages list batch progress across schemas and drill into per-run errors and
 //! batches. [`ValenceIterIndexPage`] calls [`list_iter_runs`]; [`ValenceIterRunPage`] calls
 //! [`get_iter_run`]; admins call [`cancel_iter_run`] to stop an in-flight run. Open these
-//! routes when auditing a long-running iter or stopping a stuck batch.
+//! routes when auditing a long-running iter or stopping a stuck batch. Members see the runs
+//! they started; `ValenceAdmin` holders see every run once the host has called
+//! `register_valence_admin_check()`.
 //!
 //! **Prerequisites:** Routes mounted; `ssr` feature; run ids must pass
 //! `valence_backend::validate_run_id`; [`cancel_iter_run`] requires `ValenceAdmin`.
@@ -216,7 +222,9 @@
 //! Deletion run pages list cascade progress across schemas and drill into per-step status.
 //! [`ValenceDeletionIndexPage`] calls [`list_deletion_runs`]; [`ValenceDeletionRunPage`]
 //! calls [`get_deletion_run`]; admins call [`cancel_deletion_run`] to stop an in-flight run.
-//! Open these routes when auditing cascade deletes or stopping a stuck run.
+//! Open these routes when auditing cascade deletes or stopping a stuck run. Members see the
+//! runs they asked for, with their steps; `ValenceAdmin` holders see every run once the host
+//! has called `register_valence_admin_check()`. A run someone can't see reads as not found.
 //!
 //! **Prerequisites:** Routes mounted; `ssr` feature; run ids must pass
 //! `valence_backend::validate_run_id`; [`cancel_deletion_run`] requires `ValenceAdmin`.
@@ -470,6 +478,10 @@ pub use server::{
     SchemaMeta, SchemaPrivacy, SearchOutcome, TraitDetail, TraitFieldInfo, TraitListItem,
     DATA_USE_CATALOG_NOT_INSTALLED, VALENCE_ADMIN_PERMISSION,
 };
+/// Boot call that makes `ValenceAdmin` holders the platform admins who see every deletion and
+/// iter run.
+#[cfg(feature = "ssr")]
+pub use server::{register_valence_admin_check, GaugeValenceAdminCheck};
 pub use server::{
     CopiesSource, HistoryPoint, HistoryState, MeasureHow, MyStorageView, OwnerTotal, PriceState,
     SchemaRow, SiteStorage, SizeState, StorageSettings, StorageTotals, ValenceStorageView,

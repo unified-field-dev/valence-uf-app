@@ -56,6 +56,8 @@ mod traits;
 mod types;
 
 #[cfg(feature = "ssr")]
+mod admin_check;
+#[cfg(feature = "ssr")]
 mod conversions;
 #[cfg(feature = "ssr")]
 mod data_use_rows;
@@ -70,6 +72,8 @@ mod storage_settings;
 
 // --- Ship surface (matches crate-root re-exports in `lib.rs`) -----------------
 
+#[cfg(feature = "ssr")]
+pub use admin_check::{register_valence_admin_check, GaugeValenceAdminCheck};
 pub use dashboard::{get_dashboard_my_data_stats, DashboardMyDataStats};
 pub use data_uses::{
     get_schema_data_uses, get_trait_data_uses, get_unscoped_data_uses,

@@ -99,24 +99,24 @@ test.describe("pw-valence-iters", () => {
 
     await cancel.click();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel run" }).click();
-    // Iter run rows only take System writes and valence-platform has no cancel API yet, so a
-    // user actor's cancel is refused upstream. Either way the result shows at once.
-    await expect(
-      page.getByTestId("valence-iter-run-cancel-result").or(page.getByTestId("valence-action-error")),
-    ).toBeVisible({ timeout: 30_000 });
+    // ValenceAdmin is a platform admin, so the cancel write is allowed.
+    await expect(page.getByTestId("valence-iter-run-cancel-result")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("valence-action-error")).toHaveCount(0);
   });
 
-  test("pw-iter-run-cancel-hidden-without-admin", async ({ page }) => {
+  test("pw-iter-run-hidden-from-outsider", async ({ page }) => {
+    // An iter run belongs to the admin who started it (and ValenceAdmin), so another member
+    // opening its link sees the not-found state and no Cancel.
     const seeded = await seedAuth(page, "outsider");
     await page.goto(
       iterRunPath(seeded.fixtures.schema_name, seeded.fixtures.pending_iter_run_id),
       { waitUntil: "domcontentloaded" },
     );
     await waitForHydrated(page);
-    await expect(page.locator("#valence-iter-run-cancel")).toContainText(
-      "Cancelling a run needs ValenceAdmin.",
-      { timeout: 60_000 },
-    );
+    await expect(page.getByTestId("valence-iter-run-page")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByText("Run not found")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("valence-iter-run-cancel-button")).toHaveCount(0);
   });
 

@@ -184,16 +184,10 @@ pub(crate) async fn start_iter_run(
             )));
         }
 
-        let initiated_by =
-            serde_json::to_string(v.actor()).unwrap_or_else(|_| "\"unknown\"".to_string());
-        IterService::start(
-            &v,
-            &iter_name,
-            &table,
-            IterRunOptions::default().initiated_by(initiated_by),
-        )
-        .await
-        .map_err(|e| super::helpers::io_error(format!("{e}")))
+        // valence-platform records the session actor as the run's initiator.
+        IterService::start(&v, &iter_name, &table, IterRunOptions::default())
+            .await
+            .map_err(|e| super::helpers::io_error(format!("{e}")))
     }
     #[cfg(not(feature = "ssr"))]
     {

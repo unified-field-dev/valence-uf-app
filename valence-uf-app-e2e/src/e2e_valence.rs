@@ -60,6 +60,8 @@ impl HiggsValenceFactory for HiggsFactory {
 
 fn prepare_env() {
     valence::deletion::register_noop_deletion_dispatcher_for_tests();
+    // `ValenceAdmin` holders are the platform admins who see every deletion and iter run.
+    valence_app::register_valence_admin_check();
     valence::clear_for_test();
     // SAFETY: host boot only.
     unsafe {
@@ -218,7 +220,7 @@ async fn bootstrap_valence_fixtures(
     system: &Valence,
     admin: &Valence,
 ) -> anyhow::Result<FixtureIds> {
-    // ValenceIterRun is SYSTEM_ONLY — seed as System (same as platform workers).
+    // Seed as System, like the platform workers that write iter runs.
     let iter_run_id = uuid::Uuid::new_v4().to_string();
     let row = ValenceIterRun::new(
         E2E_ITER_NAME.to_string(),
@@ -432,6 +434,9 @@ pub struct RunFixtureIds {
     pub request_deletion_run_id: String,
     /// A failed deletion run with a stored Restrict failure.
     pub failed_deletion_run_id: String,
+    /// A queued deletion run the `outsider` session asked for, so a member without ValenceAdmin has
+    /// one to follow.
+    pub outsider_deletion_run_id: String,
     /// A throwaway `iter_note` record for Delete this record.
     pub deletable_entity_id: String,
 }
@@ -527,6 +532,22 @@ pub async fn fresh_run_fixtures() -> anyhow::Result<RunFixtureIds> {
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    // Browser sessions act as `user:outsider`, so the run names that actor.
+    let outsider_session = Actor::User {
+        user_id: crate::gate_demos::E2E_OUTSIDER_USER.into(),
+    };
+    let outsider = system.with_actor(outsider_session.clone());
+    let outsider_root = format!("e2e_own_{tag}");
+    seed_user(&outsider_root, true, &system).await;
+    let outsider_deletion_run_id = DeletionService::create_run(
+        E2E_SCHEMA_NAME,
+        &outsider_root,
+        serde_json::to_value(outsider_session)?,
+        &outsider,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
     let deletable_entity_id = format!("e2e_del_{tag}");
     crate::iter_lab_schema::seed_iter_note(&deletable_entity_id, &system).await?;
 
@@ -535,6 +556,7 @@ pub async fn fresh_run_fixtures() -> anyhow::Result<RunFixtureIds> {
         completed_iter_run_id,
         request_deletion_run_id,
         failed_deletion_run_id,
+        outsider_deletion_run_id,
         deletable_entity_id,
     })
 }
