@@ -10,7 +10,8 @@
 //! - schema/entity detail payload assembly for pages,
 //! - privacy card/evaluation payload generation,
 //! - schema-or-id search and route redirection helpers,
-//! - dashboard My Data and platform metric cards.
+//! - dashboard My Data and platform metric cards,
+//! - storage size and cost for Your data and the Storage page, plus the cost settings.
 //!
 //! ## Security map
 //!
@@ -47,10 +48,15 @@ mod data_uses;
 mod deletions;
 mod entities;
 mod iters;
+mod my_data;
 mod schemas;
+mod session;
+mod storage;
 mod traits;
 mod types;
 
+#[cfg(feature = "ssr")]
+mod admin_check;
 #[cfg(feature = "ssr")]
 mod conversions;
 #[cfg(feature = "ssr")]
@@ -61,33 +67,46 @@ mod helpers;
 mod privacy;
 #[cfg(feature = "ssr")]
 mod registry;
+#[cfg(feature = "ssr")]
+mod storage_settings;
 
 // --- Ship surface (matches crate-root re-exports in `lib.rs`) -----------------
 
+#[cfg(feature = "ssr")]
+pub use admin_check::{register_valence_admin_check, GaugeValenceAdminCheck};
 pub use dashboard::{get_dashboard_my_data_stats, DashboardMyDataStats};
 pub use data_uses::{
     get_schema_data_uses, get_trait_data_uses, get_unscoped_data_uses,
     DATA_USE_CATALOG_NOT_INSTALLED,
 };
 pub use deletions::{
-    cancel_deletion_run, get_deletion_run, list_deletion_run_steps, list_deletion_runs,
+    cancel_deletion_run, delete_entity_queue, get_deletion_plan_preview, get_deletion_run,
+    get_deletion_run_failure, get_deletion_run_summary, list_deletion_run_steps,
+    list_deletion_runs, list_deletion_runs_page, retry_deletion_steps, DeletionCancelResult,
+    DeletionFailureView, DeletionPlanPreview, DeletionRunDetail, DeletionSummaryRow,
 };
 pub use entities::{
-    delete_entity_queue, get_entity_ownership_transfers, get_entity_privacy_evaluation,
-    get_entity_view,
+    get_entity_ownership_transfers, get_entity_privacy_evaluation, get_entity_view,
 };
 pub use iters::{
-    cancel_iter_run, get_iter_run, get_schema_iters, list_iter_run_batches, list_iter_run_errors,
-    list_iter_runs, run_iter_on_entity,
+    cancel_iter_run, get_iter_run, get_schema_iters, host_can_run_iters, list_iter_run_batches,
+    list_iter_run_errors, list_iter_runs, run_iter_on_entity, IterRunDetail,
 };
+pub use my_data::{download_my_data, get_my_data, MyData, MyDataRecord, MyDataSchema};
 pub use schemas::{
     get_schema, get_schema_privacy_policies, get_schema_samples, get_schemas, get_schemas_page,
-    search_schema_or_id,
+    search_schema_or_id, SearchOutcome,
 };
+pub use session::viewer_is_valence_admin;
+pub use storage::{get_my_storage, get_site_storage, get_storage_settings, save_storage_settings};
 pub use traits::{get_trait, get_traits, get_traits_page};
 pub use types::{
     DataUseRow, EntityView, ForeignKeyRef, Schema, SchemaEdge, SchemaField, SchemaMeta,
     SchemaPrivacy, TraitDetail, TraitFieldInfo,
+};
+pub use valence_backend::storage::{
+    CopiesSource, HistoryPoint, HistoryState, MeasureHow, MyStorageView, OwnerTotal, PriceState,
+    SchemaRow, SiteStorage, SizeState, StorageSettings, StorageTotals, ValenceStorageView,
 };
 pub use valence_backend::{
     DeletionRunView, IterRunSummary, SchemaListItem, TraitListItem, VALENCE_ADMIN_PERMISSION,
@@ -96,17 +115,22 @@ pub use valence_backend::{
 // --- In-crate UI wiring (not part of the host integrator contract) ------------
 
 pub(crate) use dashboard::{
-    get_dashboard_active_deletions, get_dashboard_my_data_top_schemas,
-    get_dashboard_platform_error_offenders, get_dashboard_platform_headline,
-    get_dashboard_platform_reads_breakdown, get_dashboard_platform_throughput,
-    get_dashboard_platform_writes_breakdown, DashboardChartPoint, DashboardChartSeries,
-    DashboardErrorSlice, DashboardPlatformHeadline, DashboardSchemaRowCount, DashboardStatCard,
+    get_dashboard_active_deletions, get_dashboard_platform_error_offenders,
+    get_dashboard_platform_headline, get_dashboard_platform_reads_breakdown,
+    get_dashboard_platform_throughput, get_dashboard_platform_writes_breakdown,
+    is_permission_error, DashboardChartPoint, DashboardChartSeries, DashboardErrorSlice,
+    DashboardPlatformHeadline, DashboardStatCard,
 };
-pub(crate) use deletions::list_deletion_runs_for_schema;
+pub(crate) use deletions::{
+    deletion_run_is_active, deletion_status_label, list_deletion_runs_for_schema,
+};
 pub(crate) use iters::{
-    evaluate_iter_for_entity, list_recent_iter_runs_for_schema, start_iter_run,
+    evaluate_iter_for_entity, iter_rows_done, iter_run_is_active, list_recent_iter_runs_for_schema,
+    start_iter_run,
 };
+pub(crate) use my_data::DownloadMyData;
 pub(crate) use schemas::SearchSchemaOrId;
+pub(crate) use session::{provide_viewer_admin, short_id, use_viewer_admin};
 pub(crate) use types::{
     DeletionRequest, EntityPrivacyEvalCardData, EntityRecord, InverseConnectionData,
     InverseSchemaConnection, Owner, OwnershipTransferRow, SampleRecord, SchemaConnection,

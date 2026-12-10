@@ -9,7 +9,22 @@ export type SeedFixtures = {
   iter_run_id: string;
   deletion_run_id: string;
   iter_name: string;
+  /** Fresh per seed call: a pending iter run Cancel applies to. */
+  pending_iter_run_id: string;
+  /** Fresh per seed call: a completed iter run. */
+  completed_iter_run_id: string;
+  /** Fresh per seed call: a queued deletion with a reason and ticket. */
+  request_deletion_run_id: string;
+  /** Fresh per seed call: a failed deletion with a stored failure. */
+  failed_deletion_run_id: string;
+  /** Fresh per seed call: a queued deletion `outsider` asked for. */
+  outsider_deletion_run_id: string;
+  /** Fresh per seed call: a throwaway `iter_note` record to delete. */
+  deletable_entity_id: string;
 };
+
+/** Schema in the lab host with one registered iter (`LabNoopIter`). */
+export const ITER_LAB_SCHEMA = "iter_note";
 
 /** All Valence Help inventory keys — seed as seen so non-tour specs stay quiet. */
 const VALENCE_HELP_STEPS_SEEN = [
@@ -24,12 +39,6 @@ const VALENCE_HELP_STEPS_SEEN = [
     route: "/valence",
     feature_highlight: "valence-dashboard-my-data",
     spotlight: "valence-dashboard-my-data",
-    replay: false,
-  },
-  {
-    route: "/valence",
-    feature_highlight: "valence-dashboard-top-schemas",
-    spotlight: "valence-dashboard-top-schemas",
     replay: false,
   },
   {
@@ -374,6 +383,25 @@ const VALENCE_HELP_STEPS_SEEN = [
     spotlight: "valence-traits-list",
     replay: false,
   },
+  { route: "/valence/me", feature_highlight: "valence-my-data-intro", spotlight: null, replay: false },
+  {
+    route: "/valence/me",
+    feature_highlight: "valence-my-data-download",
+    spotlight: "valence-my-data-download",
+    replay: false,
+  },
+  {
+    route: "/valence/me",
+    feature_highlight: "valence-my-data-account",
+    spotlight: "valence-my-data-account",
+    replay: false,
+  },
+  {
+    route: "/valence/me",
+    feature_highlight: "valence-my-data-schemas",
+    spotlight: "valence-my-data-schemas",
+    replay: false,
+  },
 ] as const;
 
 export async function seedAuth(
@@ -409,6 +437,31 @@ export async function seedAuth(
     auth: string;
     fixtures: SeedFixtures;
   }>;
+}
+
+export type StorageScenario =
+  | "measured"
+  | "empty"
+  | "stale"
+  | "estimated"
+  | "failed"
+  | "no_copies_no_price";
+
+/** Loads one storage scenario into the harness Spectra and clears saved cost settings. */
+export async function seedStorage(
+  page: Page,
+  scenario: StorageScenario,
+  opts?: { chronon?: boolean; price_per_gb_month?: number },
+) {
+  const res = await page.request.post("/api/test/seed-storage", {
+    data: {
+      scenario,
+      chronon: opts?.chronon ?? false,
+      reset_settings: true,
+      price_per_gb_month: opts?.price_per_gb_month,
+    },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
 }
 
 async function bootState(page: Page): Promise<"ready" | "error" | "loading"> {

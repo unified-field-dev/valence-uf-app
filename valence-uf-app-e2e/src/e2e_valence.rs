@@ -45,6 +45,10 @@ pub const E2E_SCHEMA_NAME: &str = "user";
 pub const E2E_ENTITY_ID: &str = "admin";
 pub const E2E_TRAIT_NAME: &str = "HasOwner";
 pub const E2E_ITER_NAME: &str = "e2e_lab_iter";
+/// `e2e_note` records owned by `admin` for the Your data page.
+pub const E2E_MY_NOTE_IDS: [&str; 2] = ["e2e-my-note-1", "e2e-my-note-2"];
+/// `e2e_bookmark` record owned by `admin` for the Your data page.
+pub const E2E_MY_BOOKMARK_ID: &str = "e2e-my-bookmark-1";
 
 struct HiggsFactory(RouterValenceFactory);
 
@@ -56,6 +60,8 @@ impl HiggsValenceFactory for HiggsFactory {
 
 fn prepare_env() {
     valence::deletion::register_noop_deletion_dispatcher_for_tests();
+    // `ValenceAdmin` holders are the platform admins who see every deletion and iter run.
+    valence_app::register_valence_admin_check();
     valence::clear_for_test();
     // SAFETY: host boot only.
     unsafe {
@@ -214,7 +220,7 @@ async fn bootstrap_valence_fixtures(
     system: &Valence,
     admin: &Valence,
 ) -> anyhow::Result<FixtureIds> {
-    // ValenceIterRun is SYSTEM_ONLY — seed as System (same as platform workers).
+    // Seed as System, like the platform workers that write iter runs.
     let iter_run_id = uuid::Uuid::new_v4().to_string();
     let row = ValenceIterRun::new(
         E2E_ITER_NAME.to_string(),
@@ -272,6 +278,46 @@ async fn bootstrap_valence_fixtures(
     })
 }
 
+/// Records `admin` owns, so Your data has something to list.
+///
+/// The rows go straight to the table backend (fixture arrangement, not a request
+/// path); `user` satisfies the schemas' owner read rule and the ownership row makes
+/// them count as admin's.
+async fn seed_my_data_records(system: &Valence) -> anyhow::Result<()> {
+    use valence::owner_ref::{OwnerKind, OwnerRef};
+    use valence::ownership::OwnershipService;
+
+    let rows = [
+        (
+            "e2e_note",
+            E2E_MY_NOTE_IDS[0],
+            "Book the venue for the June meetup",
+        ),
+        ("e2e_note", E2E_MY_NOTE_IDS[1], "Order name badges"),
+        ("e2e_bookmark", E2E_MY_BOOKMARK_ID, "Speaker list"),
+    ];
+    for (table, id, title) in rows {
+        system
+            .backend_for_table(table)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .upsert_record(
+                table,
+                id,
+                serde_json::json!({ "id": id, "user": "admin", "title": title }),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let owner = OwnerRef {
+            owner_id: "admin".to_string(),
+            owner_kind: OwnerKind::User,
+        };
+        OwnershipService::ensure_active_ownership(table, id, owner, system)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    Ok(())
+}
+
 /// Build shared Valence/Higgs once and seed baseline fixtures.
 pub async fn init_e2e_valence() {
     if E2E_STATE.get().is_some() {
@@ -324,6 +370,9 @@ pub async fn init_e2e_valence() {
     let fixtures = bootstrap_valence_fixtures(&system, &admin_ctx)
         .await
         .expect("bootstrap valence fixtures");
+    seed_my_data_records(&system)
+        .await
+        .expect("seed Your data records");
 
     // Ensure linked crates registered the user schema used by fixtures.
     let schemas = SchemaRegistry::global().list_schemas();
@@ -371,6 +420,145 @@ pub fn e2e_router() -> Arc<DatabaseRouter> {
 
 pub fn e2e_higgs_config() -> Arc<HiggsConfig> {
     Arc::clone(&state().higgs)
+}
+
+/// Runs created fresh for each seed call, so specs that cancel or delete don't share state.
+/// Every value is made up.
+#[derive(Clone, Debug, Default)]
+pub struct RunFixtureIds {
+    /// A pending iter run Cancel applies to.
+    pub pending_iter_run_id: String,
+    /// A completed iter run (no Cancel).
+    pub completed_iter_run_id: String,
+    /// A queued deletion run with a reason and a ticket.
+    pub request_deletion_run_id: String,
+    /// A failed deletion run with a stored Restrict failure.
+    pub failed_deletion_run_id: String,
+    /// A queued deletion run the `outsider` session asked for, so a member without ValenceAdmin has
+    /// one to follow.
+    pub outsider_deletion_run_id: String,
+    /// A throwaway `iter_note` record for Delete this record.
+    pub deletable_entity_id: String,
+}
+
+async fn seed_iter_run(
+    system: &Valence,
+    status: ValenceIterRunStatus,
+    counts: [i64; 5],
+) -> anyhow::Result<String> {
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let [total, scanned, processed, skipped, failed] = counts;
+    let row = ValenceIterRun::new(
+        E2E_ITER_NAME.to_string(),
+        E2E_SCHEMA_NAME.to_string(),
+        status,
+        total,
+        scanned,
+        processed,
+        skipped,
+        failed,
+        None,
+        None,
+        None,
+        Utc::now(),
+        serde_json::to_string(&Actor::User {
+            user_id: "admin".into(),
+        })
+        .unwrap_or_else(|_| "\"unknown\"".into()),
+        None,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    ValenceIterRun::upsert(
+        &run_id,
+        row,
+        system,
+        valence::use_!(r#"**Test:** Fixture **Valence Iter Run** access in `e2e_valence` so the suite can arrange and assert persistence. CI and developers running the suite only."#),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(run_id)
+}
+
+/// Create the per-seed runs and records described on [`RunFixtureIds`].
+pub async fn fresh_run_fixtures() -> anyhow::Result<RunFixtureIds> {
+    let system = e2e_system_valence();
+    let admin = e2e_admin_valence();
+    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+
+    let pending_iter_run_id =
+        seed_iter_run(&system, ValenceIterRunStatus::Pending, [40, 10, 8, 1, 1]).await?;
+    let completed_iter_run_id =
+        seed_iter_run(&system, ValenceIterRunStatus::Completed, [40, 40, 36, 4, 0]).await?;
+
+    let actor_json = serde_json::to_value(Actor::User {
+        user_id: "admin".into(),
+    })?;
+
+    let request_root = format!("e2e_req_{tag}");
+    seed_user(&request_root, true, &system).await;
+    let request_deletion_run_id =
+        DeletionService::create_run(E2E_SCHEMA_NAME, &request_root, actor_json.clone(), &admin)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    DeletionService::merge_run(
+        &request_deletion_run_id,
+        serde_json::json!({
+            "reason": "Closed the e2e account",
+            "ticket": "E2E-101",
+            "due_at": Utc::now() + chrono::Duration::days(30),
+        }),
+        &admin,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let failed_root = format!("e2e_fail_{tag}");
+    seed_user(&failed_root, true, &system).await;
+    let failed_deletion_run_id =
+        DeletionService::create_run(E2E_SCHEMA_NAME, &failed_root, actor_json, &admin)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    DeletionService::merge_run(
+        &failed_deletion_run_id,
+        serde_json::json!({
+            "status": "failed",
+            "reason": "Club closed its e2e workspace",
+            "failure_kind": "restrict_violation",
+            "failure_table": "invoice",
+            "failure_message": "1 record(s) in invoice.account still point here through invoice_account",
+        }),
+        &admin,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Browser sessions act as `user:outsider`, so the run names that actor.
+    let outsider_session = Actor::User {
+        user_id: crate::gate_demos::E2E_OUTSIDER_USER.into(),
+    };
+    let outsider = system.with_actor(outsider_session.clone());
+    let outsider_root = format!("e2e_own_{tag}");
+    seed_user(&outsider_root, true, &system).await;
+    let outsider_deletion_run_id = DeletionService::create_run(
+        E2E_SCHEMA_NAME,
+        &outsider_root,
+        serde_json::to_value(outsider_session)?,
+        &outsider,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let deletable_entity_id = format!("e2e_del_{tag}");
+    crate::iter_lab_schema::seed_iter_note(&deletable_entity_id, &system).await?;
+
+    Ok(RunFixtureIds {
+        pending_iter_run_id,
+        completed_iter_run_id,
+        request_deletion_run_id,
+        failed_deletion_run_id,
+        outsider_deletion_run_id,
+        deletable_entity_id,
+    })
 }
 
 pub fn e2e_fixtures() -> FixtureIds {

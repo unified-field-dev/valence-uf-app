@@ -14,11 +14,15 @@
 //! ## Features
 //!
 //! - **Valence admin routes** — Provides the nested `/valence` route tree behind auth for
-//!   dashboard, schema, entity, trait, iter, and deletion pages. Mount once when the host
+//!   dashboard, Your data, schema, entity, trait, iter, and deletion pages. Mount once when the host
 //!   router starts. [Get started](#mount-valence-routes)
-//! - **Operator dashboard** — Shows My Data row counts on [`ValenceDashboardPage`] via
-//!   [`get_dashboard_my_data_stats`] plus schema-or-id search from [`search_schema_or_id`].
-//!   [Get started](#operator-dashboard)
+//! - **Operator dashboard** — Shows the viewer's Your data summary on [`ValenceDashboardPage`]
+//!   via [`get_dashboard_my_data_stats`] plus schema-or-id search from [`search_schema_or_id`],
+//!   which answers with a [`SearchOutcome`]. [Get started](#operator-dashboard)
+//! - **Your data** — Lists what Valence holds about the signed-in member by schema on
+//!   [`ValenceMyDataPage`] via [`get_my_data`] (why each kind is kept, retention, newest
+//!   records) and returns a JSON copy from [`download_my_data`], all under the member's
+//!   own session.
 //! - **Schema catalog** — Lists registered schemas and opens detail pages via [`get_schemas`]
 //!   and [`get_schema`]. [Get started](#browse-schemas)
 //! - **Entity inspection** — Shows field rows, privacy evaluation, and ownership transfers
@@ -37,7 +41,7 @@
 //!   [`get_trait_data_uses`], and [`get_unscoped_data_uses`], including Referenced
 //!   Reads / Updates on schema pages when a connection hop lands on that table.
 //!   [Get started](#browse-declared-data-uses)
-//! - **Help spotlight tours** — Route-scoped Help steps for dashboard, schemas, entities,
+//! - **Help spotlight tours** — Route-scoped Help steps for dashboard, Your data, schemas, entities,
 //!   traits, iters, deletions, and Data uses. Call [`ensure_help_steps_linked`] so
 //!   inventory links into the host; enable `offering-help` on the product shell.
 //!   [Get started](#help-spotlight-tours)
@@ -53,11 +57,15 @@
 //!
 //! **Prerequisites:** `ssr` on this crate; authenticated session; `ValenceAdmin` for mutators
 //! ([`VALENCE_ADMIN_PERMISSION`]); host Valence registry and worker backends for live data.
+//! At boot, call `register_valence_admin_check()` (ssr) so `ValenceAdmin` holders see every
+//! deletion and iter run; without it they see only their own.
 //!
 //! ```rust,ignore
 //! use leptos::prelude::*;
 //! use leptos_router::components::Routes;
 //! use valence_app::ValenceRoutes;
+//!
+//! valence_app::register_valence_admin_check(); // once, before serving /valence
 //!
 //! view! {
 //!     <Routes fallback=|| "not found">
@@ -84,7 +92,7 @@
 //! ```rust,ignore
 //! use valence_app::{
 //!     ValenceDashboardPage, get_dashboard_my_data_stats, search_schema_or_id,
-//!     DashboardMyDataStats,
+//!     DashboardMyDataStats, SearchOutcome,
 //! };
 //!
 //! // ValenceDashboardPage calls these on each SSR render / search submit:
@@ -92,12 +100,14 @@
 //! assert_eq!(stats.tables_with_data, 3);
 //! assert_eq!(stats.owned_rows, 12);
 //!
-//! search_schema_or_id("counter".into()).await?;
+//! let outcome: SearchOutcome = search_schema_or_id("counter".into()).await?;
 //! ```
 //!
-//! On success `stats` carries `owned_rows`, `tables_with_data`, and `pending_deletion_rows`;
-//! search redirects to `/valence/schema/{name}` or `/valence/schema/{name}/id/{id}` when the
-//! token resolves. Blank or unknown tokens return without navigation.
+//! On success `stats` carries `owned_rows`, `tables_with_data`, and `pending_deletion_rows`.
+//! Search returns [`SearchOutcome::Redirect`] with `/valence/schema/{name}` or
+//! `/valence/schema/{name}/id/{id}` when the token resolves, [`SearchOutcome::Hidden`] when the
+//! record exists but the viewer can't read it, and [`SearchOutcome::NoMatch`] otherwise; the
+//! dashboard stays put and says so on no match.
 //!
 //! ## Browse schemas
 //!
@@ -181,7 +191,9 @@
 //! Iter run pages list batch progress across schemas and drill into per-run errors and
 //! batches. [`ValenceIterIndexPage`] calls [`list_iter_runs`]; [`ValenceIterRunPage`] calls
 //! [`get_iter_run`]; admins call [`cancel_iter_run`] to stop an in-flight run. Open these
-//! routes when auditing a long-running iter or stopping a stuck batch.
+//! routes when auditing a long-running iter or stopping a stuck batch. Members see the runs
+//! they started; `ValenceAdmin` holders see every run once the host has called
+//! `register_valence_admin_check()`.
 //!
 //! **Prerequisites:** Routes mounted; `ssr` feature; run ids must pass
 //! `valence_backend::validate_run_id`; [`cancel_iter_run`] requires `ValenceAdmin`.
@@ -210,7 +222,9 @@
 //! Deletion run pages list cascade progress across schemas and drill into per-step status.
 //! [`ValenceDeletionIndexPage`] calls [`list_deletion_runs`]; [`ValenceDeletionRunPage`]
 //! calls [`get_deletion_run`]; admins call [`cancel_deletion_run`] to stop an in-flight run.
-//! Open these routes when auditing cascade deletes or stopping a stuck run.
+//! Open these routes when auditing cascade deletes or stopping a stuck run. Members see the
+//! runs they asked for, with their steps; `ValenceAdmin` holders see every run once the host
+//! has called `register_valence_admin_check()`. A run someone can't see reads as not found.
 //!
 //! **Prerequisites:** Routes mounted; `ssr` feature; run ids must pass
 //! `valence_backend::validate_run_id`; [`cancel_deletion_run`] requires `ValenceAdmin`.
@@ -314,6 +328,41 @@
 //! Next: Help spotlights for schema / trait / Unscoped Data uses. Source links on
 //! referenced rows match Connections graph peer naming.
 //!
+//! ## Storage size and cost
+//!
+//! A daily Chronon job (written by the host) measures the database into two Spectra tables,
+//! re-exported here under `ssr` ([`ValenceStorageSchemaDaily`], [`ValenceStorageOwnerDaily`])
+//! so the job can write rows against the contract in [`valence_backend::storage`].
+//! [`get_my_storage`] returns the signed-in member's share, [`get_site_storage`] the whole
+//! database with history and the biggest owners (ValenceAdmin), and
+//! [`get_storage_settings`] / [`save_storage_settings`] read and write the copies kept and
+//! the price per GB each month (saving needs ValenceAdmin). Before the first run, or
+//! without Spectra, the views say `NotMeasured` and carry live row counts with no sizes.
+//!
+//! ```rust,ignore
+//! use valence_app::{get_my_storage, SizeState};
+//!
+//! let mine = get_my_storage().await?;
+//! if mine.size == SizeState::NotMeasured {
+//!     // Rows are counted live; sizes stay blank until the first run.
+//! }
+//! ```
+//!
+//! [`ValenceStoragePage`] at `/valence/storage` draws the site view for ValenceAdmin, with
+//! the cost settings dialog and a Storage card on the dashboard. A host that runs Chronon
+//! installs a [`StorageRunHook`] with [`set_storage_run_hook`] so the page can offer Run now
+//! and Open in Chronon; without it the page says the daily run isn't scheduled on this host.
+//!
+//! ```rust,ignore
+//! valence_app::set_storage_run_hook(Some(valence_app::StorageRunHook::new(
+//!     "/chronon/jobs/42",
+//!     move || {
+//!         let chronon = chronon.clone();
+//!         async move { chronon.run_now(valence_app::STORAGE_DAILY_JOB).await.map_err(|e| e.to_string()) }
+//!     },
+//! )));
+//! ```
+//!
 //! ## Feature flags
 //!
 //! | Flag | Effect |
@@ -330,6 +379,7 @@
 //! | Path | Page | Key server fn(s) |
 //! |---|---|---|
 //! | `/valence` | [`ValenceDashboardPage`] | [`get_dashboard_my_data_stats`], [`search_schema_or_id`] |
+//! | `/valence/me` | [`ValenceMyDataPage`] | [`get_my_data`], [`download_my_data`] |
 //! | `/valence/schema` | [`ValenceSchemaIndexPage`] | [`get_schemas`], [`get_schemas_page`] |
 //! | `/valence/schema/:schema_name` | [`ValenceSchemaPage`] | [`get_schema`], [`get_schema_privacy_policies`], [`get_schema_samples`], [`get_schema_iters`], [`get_schema_data_uses`] |
 //! | `/valence/schema/:schema_name/iter/:run_id` | [`ValenceIterRunPage`] | [`get_iter_run`], [`list_iter_run_errors`], [`list_iter_run_batches`], [`cancel_iter_run`] |
@@ -340,6 +390,7 @@
 //! | `/valence/unscoped-uses` | [`ValenceUnscopedUsesPage`] | [`get_unscoped_data_uses`] |
 //! | `/valence/iters` | [`ValenceIterIndexPage`] | [`list_iter_runs`] |
 //! | `/valence/deletions` | [`ValenceDeletionIndexPage`] | [`list_deletion_runs`] |
+//! | `/valence/storage` | [`ValenceStoragePage`] | [`get_site_storage`], [`save_storage_settings`] (ValenceAdmin) |
 //! | `/valence/schemas`, `/valence/schemas/:schema_name`, `/valence/schemas/:schema_name/id/:entity_id` | — | Legacy redirects into the `/valence/schema/...` paths above |
 //!
 //! ## Examples
@@ -397,25 +448,51 @@ pub use help_steps::ensure_help_steps_linked;
 pub use layout::ValenceLayout;
 pub use lazy_routes::{
     prefetch_family, ValenceDashboardRoute, ValenceDeletionIndexRoute, ValenceDeletionRunRoute,
-    ValenceEntityRoute, ValenceIterIndexRoute, ValenceIterRunRoute, ValenceSchemaIndexRoute,
-    ValenceSchemaRoute, ValenceTraitDetailRoute, ValenceTraitIndexRoute, ValenceUnscopedUsesRoute,
+    ValenceEntityRoute, ValenceIterIndexRoute, ValenceIterRunRoute, ValenceMyDataRoute,
+    ValenceSchemaIndexRoute, ValenceSchemaRoute, ValenceTraitDetailRoute, ValenceTraitIndexRoute,
+    ValenceUnscopedUsesRoute,
 };
+pub use pages::storage::{
+    get_storage_run_host, run_storage_now, StorageRunHost, ValenceStoragePage, ValenceStorageRoute,
+    STORAGE_DAILY_JOB,
+};
+/// Host hook that lets the Storage page start the daily storage run in Chronon.
+#[cfg(feature = "ssr")]
+pub use pages::storage::{set_storage_run_hook, StorageRunFuture, StorageRunHook};
 pub use pages::{
     ValenceDashboardPage, ValenceDeletionIndexPage, ValenceDeletionRunPage, ValenceEntityPage,
-    ValenceIterIndexPage, ValenceIterRunPage, ValenceSchemaIndexPage, ValenceSchemaPage,
-    ValenceTraitDetailPage, ValenceTraitIndexPage, ValenceUnscopedUsesPage,
+    ValenceIterIndexPage, ValenceIterRunPage, ValenceMyDataPage, ValenceSchemaIndexPage,
+    ValenceSchemaPage, ValenceTraitDetailPage, ValenceTraitIndexPage, ValenceUnscopedUsesPage,
 };
 pub use server::{
-    cancel_deletion_run, cancel_iter_run, delete_entity_queue, get_dashboard_my_data_stats,
-    get_deletion_run, get_entity_ownership_transfers, get_entity_privacy_evaluation,
-    get_entity_view, get_iter_run, get_schema, get_schema_data_uses, get_schema_iters,
-    get_schema_privacy_policies, get_schema_samples, get_schemas, get_schemas_page, get_trait,
-    get_trait_data_uses, get_traits, get_traits_page, get_unscoped_data_uses,
+    cancel_deletion_run, cancel_iter_run, delete_entity_queue, download_my_data,
+    get_dashboard_my_data_stats, get_deletion_run, get_entity_ownership_transfers,
+    get_entity_privacy_evaluation, get_entity_view, get_iter_run, get_my_data, get_my_storage,
+    get_schema, get_schema_data_uses, get_schema_iters, get_schema_privacy_policies,
+    get_schema_samples, get_schemas, get_schemas_page, get_site_storage, get_storage_settings,
+    get_trait, get_trait_data_uses, get_traits, get_traits_page, get_unscoped_data_uses,
     list_deletion_run_steps, list_deletion_runs, list_iter_run_batches, list_iter_run_errors,
-    list_iter_runs, run_iter_on_entity, search_schema_or_id, DashboardMyDataStats, DataUseRow,
-    DeletionRunView, EntityView, ForeignKeyRef, IterRunSummary, Schema, SchemaEdge, SchemaField,
-    SchemaListItem, SchemaMeta, SchemaPrivacy, TraitDetail, TraitFieldInfo, TraitListItem,
+    list_iter_runs, run_iter_on_entity, save_storage_settings, search_schema_or_id,
+    DashboardMyDataStats, DataUseRow, DeletionRunView, EntityView, ForeignKeyRef, IterRunSummary,
+    MyData, MyDataRecord, MyDataSchema, Schema, SchemaEdge, SchemaField, SchemaListItem,
+    SchemaMeta, SchemaPrivacy, SearchOutcome, TraitDetail, TraitFieldInfo, TraitListItem,
     DATA_USE_CATALOG_NOT_INSTALLED, VALENCE_ADMIN_PERMISSION,
+};
+/// Boot call that makes `ValenceAdmin` holders the platform admins who see every deletion and
+/// iter run.
+#[cfg(feature = "ssr")]
+pub use server::{register_valence_admin_check, GaugeValenceAdminCheck};
+pub use server::{
+    CopiesSource, HistoryPoint, HistoryState, MeasureHow, MyStorageView, OwnerTotal, PriceState,
+    SchemaRow, SiteStorage, SizeState, StorageSettings, StorageTotals, ValenceStorageView,
+};
+/// Spectra schemas for the daily storage tables, so a host's Chronon job can write rows.
+/// The row contract is documented on [`valence_backend::storage`].
+#[cfg(feature = "ssr")]
+pub use valence_backend::storage::{
+    ValenceStorageOwnerDaily, ValenceStorageOwnerDailyLogger, ValenceStorageOwnerDailyPayload,
+    ValenceStorageSchemaDaily, ValenceStorageSchemaDailyLogger, ValenceStorageSchemaDailyPayload,
+    VALENCE_STORAGE_OWNER_DAILY, VALENCE_STORAGE_SCHEMA_DAILY,
 };
 
 // Define the Valence application metadata.
@@ -480,6 +557,7 @@ pub fn ValenceRoutes() -> impl leptos_router::MatchNestedRoutes + Clone {
     view! {
         <ParentRoute path=path!("valence") view=ValenceLayout>
             <Route path=path!("") view={Lazy::<ValenceDashboardRoute>::new()} />
+            <Route path=path!("me") view={Lazy::<ValenceMyDataRoute>::new()} />
             <Route path=path!("schemas") view=move || view! { <Redirect path=crate::paths::SCHEMA /> } />
             // Register `schema/:…` before static `schema` so matchers never prefer the index
             // for paths like `/valence/schema/counter`.
@@ -495,6 +573,7 @@ pub fn ValenceRoutes() -> impl leptos_router::MatchNestedRoutes + Clone {
             <Route path=path!("unscoped-uses") view={Lazy::<ValenceUnscopedUsesRoute>::new()} />
             <Route path=path!("iters") view={Lazy::<ValenceIterIndexRoute>::new()} />
             <Route path=path!("deletions") view={Lazy::<ValenceDeletionIndexRoute>::new()} />
+            <Route path=path!("storage") view={Lazy::<ValenceStorageRoute>::new()} />
         </ParentRoute>
     }
     .into_inner()
